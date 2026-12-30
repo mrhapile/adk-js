@@ -343,9 +343,9 @@ export class GcsArtifactService implements BaseArtifactService {
     for (const file of files) {
       // GCS is a flat namespace: 'doc/' also matches 'doc/nested/3', a version
       // of the distinct artifact 'doc/nested'. Only '{prefix}{digits}' is ours.
-      const suffix = file.name.slice(searchPrefix.length);
-      if (/^\d+$/.test(suffix)) {
-        versions.push(Number(suffix));
+      const version = parseVersion(file.name.slice(searchPrefix.length));
+      if (version !== undefined) {
+        versions.push(version);
       }
     }
 
@@ -476,8 +476,14 @@ function extractArtifactKeys(
       continue;
     }
 
-    const relative = file.name.substring(fileNamePrefix.length);
-    const name = getFileNameFromPath(relative);
+    const name = getVersionedFilename(
+      file.name.substring(fileNamePrefix.length),
+    );
+    // A 'user:' name outside the user namespace is not an artifact either:
+    // loading it would read from the user namespace instead.
+    if (name === undefined || (!keyPrefix && name.startsWith('user:'))) {
+      continue;
+    }
 
     keys.add(`${keyPrefix}${name}`);
   }
@@ -485,11 +491,30 @@ function extractArtifactKeys(
   return [...keys];
 }
 
-function getFileNameFromPath(filePath: string): string {
-  const parts = filePath.split('/');
-  if (parts.length < 2) {
-    return filePath;
+/**
+ * Returns the filename of a `{filename}/{version}` path, or `undefined` for
+ * objects that are not artifact versions, such as folder markers and plain
+ * files.
+ */
+function getVersionedFilename(filePath: string): string | undefined {
+  const separator = filePath.lastIndexOf('/');
+  if (
+    separator <= 0 ||
+    parseVersion(filePath.slice(separator + 1)) === undefined
+  ) {
+    return undefined;
   }
+  return filePath.slice(0, separator);
+}
 
-  return parts.slice(0, -1).join('/');
+/**
+ * Parses a version suffix, or returns `undefined` if `saveArtifact` could not
+ * have written it. The round trip rejects suffixes such as `01`, which would
+ * otherwise be read as version 1 of an object that does not exist.
+ */
+function parseVersion(suffix: string): number | undefined {
+  const version = Number(suffix);
+  return /^\d+$/.test(suffix) && String(version) === suffix
+    ? version
+    : undefined;
 }

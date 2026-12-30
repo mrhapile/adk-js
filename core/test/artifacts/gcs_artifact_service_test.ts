@@ -669,6 +669,71 @@ describe('GcsArtifactService', () => {
     });
   });
 
+  describe('objects that are not artifact versions', () => {
+    const userKey = {appName: 'test-app', userId: 'test-user'};
+    const sessionKey = {...userKey, sessionId: 'test-session'};
+    let service: GcsArtifactService;
+
+    beforeEach(async () => {
+      storageMock.buckets.clear();
+      service = new GcsArtifactService(bucketName);
+      for (const filename of ['quarter/report.txt', 'user:profile.json']) {
+        for (const text of ['v0', 'v1']) {
+          await service.saveArtifact({
+            ...sessionKey,
+            filename,
+            artifact: {text},
+          });
+        }
+      }
+    });
+
+    it.each([
+      ['a folder marker', 'test-session/'],
+      ['a nested folder marker', 'test-session/quarter/empty/'],
+      ['a plain file', 'test-session/stray.txt'],
+      ['a plain file in a folder', 'test-session/quarter/raw.csv'],
+      ['a version without a filename', 'test-session/0'],
+      ['an empty filename', 'test-session//0'],
+      ['a zero-padded version', 'test-session/padded.txt/01'],
+      [
+        'a version too large to represent',
+        `test-session/big/${'9'.repeat(30)}`,
+      ],
+      ['a user: name in a session', 'test-session/user:session.json/0'],
+      ['a user folder marker', 'user/'],
+      ['a nested user folder marker', 'user/exports/'],
+      ['a plain user file', 'user/stray.txt'],
+      ['a plain user file in a folder', 'user/exports/raw.csv'],
+      ['a zero-padded user version', 'user/padded.json/01'],
+    ])('listArtifactKeys skips %s', async (_, path) => {
+      await storageMock
+        .bucket(bucketName)
+        .file(`test-app/test-user/${path}`)
+        .save('');
+
+      const keys = await service.listArtifactKeys(sessionKey);
+      expect(keys).toEqual(['quarter/report.txt', 'user:profile.json']);
+      expect(await service.listArtifactKeys(userKey)).toEqual([
+        'user:profile.json',
+      ]);
+    });
+
+    it('ignores a zero-padded version when finding the latest version', async () => {
+      const key = {...sessionKey, filename: 'quarter/report.txt'};
+      await storageMock
+        .bucket(bucketName)
+        .file('test-app/test-user/test-session/quarter/report.txt/07')
+        .save('stray');
+
+      expect(await service.listVersions(key)).toEqual([0, 1]);
+      expect(await service.loadArtifact(key)).toEqual({text: 'v1'});
+      expect(await service.saveArtifact({...key, artifact: {text: 'v2'}})).toBe(
+        2,
+      );
+    });
+  });
+
   describe('input validation', () => {
     const validRequest = {
       appName: 'test-app',
