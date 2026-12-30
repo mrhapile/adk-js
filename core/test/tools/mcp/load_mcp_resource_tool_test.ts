@@ -5,13 +5,24 @@
  */
 
 import {
+  BaseLlm,
+  BaseLlmConnection,
   Context,
+  Event,
+  getFunctionCalls,
+  getFunctionResponses,
+  InMemoryRunner,
+  LlmAgent,
   LlmRequest,
+  LlmResponse,
   LoadMcpResourceTool,
+  McpRequireConfirmation,
+  McpToolset,
   MCPToolset,
+  REQUEST_CONFIRMATION_FUNCTION_CALL_NAME,
   RunAsyncToolRequest,
 } from '@google/adk';
-import {Content, Type} from '@google/genai';
+import {Content, createUserContent, Type} from '@google/genai';
 import {beforeEach, describe, expect, it, Mock, vi} from 'vitest';
 
 /**
@@ -356,6 +367,180 @@ describe('LoadMcpResourceTool', () => {
 
       expect(llmRequest.contents).toHaveLength(6);
       expect(llmRequest.contents[5].parts?.[1].text).toBe('sequential content');
+    });
+  });
+
+  describe('requireConfirmation', () => {
+    const SECRET = 'secret resource text';
+
+    /** Calls `load_mcp_resource` once, then answers with text. */
+    class ScriptedLlm extends BaseLlm {
+      readonly requests: string[] = [];
+
+      constructor(private readonly resourceNames: string[]) {
+        super({model: 'scripted-llm'});
+      }
+
+      async *generateContentAsync(
+        request: LlmRequest,
+      ): AsyncGenerator<LlmResponse, void> {
+        this.requests.push(JSON.stringify(request.contents));
+        yield {
+          content: {
+            role: 'model',
+            parts: [
+              this.requests.length === 1
+                ? {
+                    functionCall: {
+                      name: 'load_mcp_resource',
+                      args: {resource_names: this.resourceNames},
+                    },
+                  }
+                : {text: 'done'},
+            ],
+          },
+        };
+      }
+
+      override async connect(): Promise<BaseLlmConnection> {
+        throw new Error('Not used by these tests.');
+      }
+    }
+
+    /** Runs an agent whose real toolset has its two resource calls stubbed. */
+    async function startRun(
+      requireConfirmation: McpRequireConfirmation | undefined,
+      resourceNames = ['private'],
+    ) {
+      const toolset = new McpToolset({
+        connectionParams: {
+          type: 'StdioConnectionParams',
+          serverParams: {command: 'unused'},
+        },
+        requireConfirmation,
+      });
+      vi.spyOn(toolset, 'listResources').mockResolvedValue(['private']);
+      const read = vi
+        .spyOn(toolset, 'readResource')
+        .mockResolvedValue([{uri: 'file:///private', text: SECRET}]);
+      const llm = new ScriptedLlm(resourceNames);
+      const runner = new InMemoryRunner({
+        agent: new LlmAgent({
+          name: 'resource_agent',
+          model: llm,
+          tools: [new LoadMcpResourceTool(toolset)],
+        }),
+        appName: 'resource_app',
+      });
+      const session = await runner.sessionService.createSession({
+        appName: 'resource_app',
+        userId: 'user',
+      });
+      const send = async (newMessage: Content): Promise<Event[]> => {
+        const events: Event[] = [];
+        for await (const event of runner.runAsync({
+          userId: 'user',
+          sessionId: session.id,
+          newMessage,
+        })) {
+          events.push(event);
+        }
+        return events;
+      };
+      const events = await send(createUserContent('Read the resource.'));
+      const confirmationCall = events
+        .flatMap(getFunctionCalls)
+        .find((call) => call.name === REQUEST_CONFIRMATION_FUNCTION_CALL_NAME);
+      const answer = (confirmed: boolean) =>
+        send({
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                id: confirmationCall?.id,
+                name: REQUEST_CONFIRMATION_FUNCTION_CALL_NAME,
+                response: {confirmed},
+              },
+            },
+          ],
+        });
+      return {llm, read, events, confirmationCall, answer};
+    }
+
+    it('pauses without reading the resource, then loads it once approved', async () => {
+      const {llm, read, confirmationCall, answer} = await startRun(true);
+
+      expect(confirmationCall?.args?.['originalFunctionCall']).toMatchObject({
+        name: 'load_mcp_resource',
+        args: {resource_names: ['private']},
+      });
+      expect(llm.requests).toHaveLength(1);
+      expect(read).not.toHaveBeenCalled();
+
+      await answer(true);
+
+      expect(read).toHaveBeenCalledExactlyOnceWith('private');
+      expect(llm.requests).toHaveLength(2);
+      expect(llm.requests[1]).toContain(SECRET);
+    });
+
+    it('never reads the resource when the call is rejected', async () => {
+      const {llm, read, answer} = await startRun(true);
+
+      const events = await answer(false);
+
+      expect(
+        events.flatMap(getFunctionResponses).map((r) => r.response),
+      ).toEqual([{error: 'This tool call is rejected.'}]);
+      expect(llm.requests).toHaveLength(2);
+      expect(llm.requests[1]).not.toContain(SECRET);
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, false])(
+      'loads the resource without asking when the setting is %s',
+      async (requireConfirmation) => {
+        const {llm, read, confirmationCall} =
+          await startRun(requireConfirmation);
+
+        expect(confirmationCall).toBeUndefined();
+        expect(read).toHaveBeenCalledExactlyOnceWith('private');
+        expect(llm.requests[1]).toContain(SECRET);
+      },
+    );
+
+    it.each([
+      ['private', true],
+      ['public', false],
+    ])(
+      'asks an async predicate about resource_names (%s: %s)',
+      async (resourceName, gated) => {
+        const predicate = vi.fn<Exclude<McpRequireConfirmation, boolean>>(
+          async (args) =>
+            (args['resource_names'] as string[]).includes('private'),
+        );
+
+        const {read, confirmationCall} = await startRun(predicate, [
+          resourceName,
+        ]);
+
+        expect(predicate).toHaveBeenCalledWith(
+          {resource_names: [resourceName]},
+          expect.any(Context),
+        );
+        expect(confirmationCall !== undefined).toBe(gated);
+        expect(read).toHaveBeenCalledTimes(gated ? 0 : 1);
+      },
+    );
+
+    it('does not load the resource when the predicate throws', async () => {
+      const {read, events} = await startRun((args) =>
+        (args['path'] as string).startsWith('/private'),
+      );
+
+      const [response] = events.flatMap(getFunctionResponses);
+      expect(response.response).toHaveProperty('error');
+      expect(read).not.toHaveBeenCalled();
     });
   });
 });

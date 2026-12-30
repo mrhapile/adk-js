@@ -77,9 +77,10 @@ export interface McpToolsetOptions {
    */
   credentialKey?: string;
   /**
-   * Whether discovered tools require user confirmation before running: a
-   * boolean, or a predicate over the call arguments and tool context. Defaults
-   * to `false`.
+   * Whether discovered tools, and a `LoadMcpResourceTool` built on this
+   * toolset, require user confirmation before running: a boolean, or a
+   * predicate over the call arguments and tool context. `load_mcp_resource`
+   * calls carry a single `resource_names` argument. Defaults to `false`.
    */
   requireConfirmation?: McpRequireConfirmation;
   /**
@@ -177,12 +178,14 @@ function isMcpToolsetOptions(
  * the resolved credential as HTTP headers; see {@link McpTool}. Dynamic headers
  * from `headerProvider` apply during `getTools(context)` when a context is
  * supplied and on every discovered tool call, while `requireConfirmation` gates
- * execution of discovered tools on human approval.
+ * execution of discovered tools, and of a `LoadMcpResourceTool` built on the
+ * toolset, on human approval.
  */
 export class McpToolset extends BaseToolset {
   private readonly mcpSessionManager: MCPSessionManager;
   private readonly authConfig?: AuthConfig;
-  private readonly requireConfirmation: McpRequireConfirmation;
+  /** @internal Read by `LoadMcpResourceTool` to gate resource loads. */
+  readonly requireConfirmation: McpRequireConfirmation;
   private readonly headerProvider?: McpHeaderProvider;
   private readonly includeOutputSchema?: boolean;
 

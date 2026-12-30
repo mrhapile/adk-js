@@ -142,18 +142,18 @@ Only the options object accepts `toolNamePrefix`, `headerProvider`, `requireConf
 The legacy names `MCPToolset`, `MCPToolsetOptions`, `MCPTool`, and
 `MCPToolOptions` remain exported as `@deprecated` aliases to the same symbols.
 
-| Option             | Type                        | Default     | Description                                                                                                         |
-| :----------------- | :-------------------------- | :---------- | :------------------------------------------------------------------------------------------------------------------ |
-| `connectionParams` | `MCPConnectionParams`       | required    | Transport parameters for `StdioConnectionParams`, `StreamableHTTPConnectionParams`, or `SseConnectionParams`.       |
-| `toolFilter`       | `ToolPredicate \| string[]` | `[]`        | Selects which discovered tools `getTools()` returns.                                                                |
-| `toolNamePrefix`   | `string`                    | `undefined` | Prepends `${toolNamePrefix}_` via `BaseToolset.getToolsWithPrefix()` without changing `getTools()` or `toolFilter`. |
-| `prefix`           | `string`                    | `undefined` | Prepends `${prefix}_` inside `getTools()` before `toolFilter` runs.                                                 |
-| `authConfig`       | `AuthConfig`                | `undefined` | Experimental. Authentication configuration given to every discovered `McpTool`; applies to tool calls only.         |
-| `authScheme`       | `AuthScheme`                | `undefined` | Experimental. Alternative to `authConfig`: the auth scheme for every discovered `McpTool`.                          |
-| `authCredential`      | `AuthCredential`            | `undefined` | The raw credential for `authScheme`. Requires `authScheme`.                                                         |
-| `credentialKey`       | `string`                    | derived     | The credential service key for `authScheme`. Defaults to a key derived from `authScheme` and `authCredential`.      |
-| `headerProvider`      | `McpHeaderProvider`         | `undefined` | Sync or async callback receiving `ReadonlyContext` to supply dynamic per-request HTTP headers.                      |
-| `requireConfirmation` | `McpRequireConfirmation`    | `false`     | Boolean or sync/async `(args, toolContext?) => boolean` gate requiring human approval before running each tool.     |
+| Option                | Type                        | Default     | Description                                                                                                                                                                                                          |
+| :-------------------- | :-------------------------- | :---------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connectionParams`    | `MCPConnectionParams`       | required    | Transport parameters for `StdioConnectionParams`, `StreamableHTTPConnectionParams`, or `SseConnectionParams`.                                                                                                        |
+| `toolFilter`          | `ToolPredicate \| string[]` | `[]`        | Selects which discovered tools `getTools()` returns.                                                                                                                                                                 |
+| `toolNamePrefix`      | `string`                    | `undefined` | Prepends `${toolNamePrefix}_` via `BaseToolset.getToolsWithPrefix()` without changing `getTools()` or `toolFilter`.                                                                                                  |
+| `prefix`              | `string`                    | `undefined` | Prepends `${prefix}_` inside `getTools()` before `toolFilter` runs.                                                                                                                                                  |
+| `authConfig`          | `AuthConfig`                | `undefined` | Experimental. Authentication configuration given to every discovered `McpTool`; applies to tool calls only.                                                                                                          |
+| `authScheme`          | `AuthScheme`                | `undefined` | Experimental. Alternative to `authConfig`: the auth scheme for every discovered `McpTool`.                                                                                                                           |
+| `authCredential`      | `AuthCredential`            | `undefined` | The raw credential for `authScheme`. Requires `authScheme`.                                                                                                                                                          |
+| `credentialKey`       | `string`                    | derived     | The credential service key for `authScheme`. Defaults to a key derived from `authScheme` and `authCredential`.                                                                                                       |
+| `headerProvider`      | `McpHeaderProvider`         | `undefined` | Sync or async callback receiving `ReadonlyContext` to supply dynamic per-request HTTP headers.                                                                                                                       |
+| `requireConfirmation` | `McpRequireConfirmation`    | `false`     | Boolean or sync/async `(args, toolContext?) => boolean` gate requiring human approval before running each tool.                                                                                                      |
 | `includeOutputSchema` | `boolean`                   | `undefined` | Controls `responseJsonSchema` when `FeatureName.JSON_SCHEMA_FOR_FUNC_DECL` is enabled: `true` always sends non-empty schemas, `false` never sends them, and `undefined` drops schemas over 16,384 UTF-16 code units. |
 
 `toolFilter` accepts either a list of tool names or a `(tool, readonlyContext?) => boolean`
@@ -263,7 +263,9 @@ appends system instructions naming them and telling the model to call
 `load_mcp_resource` with `resource_names`. On the turn after the model calls
 `load_mcp_resource`, `processLlmRequest` reads each requested resource through
 `mcpToolset.readResource(name)` and appends the text or base64-encoded binary
-`inlineData` parts to the outgoing `LlmRequest`.
+`inlineData` parts to the outgoing `LlmRequest`. The toolset's
+`requireConfirmation` setting also gates `load_mcp_resource`; see
+[Requiring user confirmation before tool calls](#requiring-user-confirmation-before-tool-calls).
 
 ### Authenticating tool calls
 
@@ -423,6 +425,17 @@ const gatedToolset = new McpToolset({
 ```
 
 When confirmation is required and `toolContext.toolConfirmation` is absent, `McpTool.runAsync` calls `toolContext.requestConfirmation`, sets `toolContext.actions.skipSummarization = true` so the turn pauses cleanly, and returns `{error: 'This tool call requires confirmation, please approve or reject.'}`. On resume, the runner's confirmation request processor calls `McpTool.checkRequireConfirmation` to validate the approval before re-running the tool (or returning `{error: 'This tool call is rejected.'}` if denied).
+
+The setting also gates a `LoadMcpResourceTool` built on the toolset: a pending or rejected `load_mcp_resource` call loads no resource contents. A predicate receives those calls too, with a single `resource_names` argument, so check for it when only some resources need approval:
+
+```ts
+const requireConfirmation: McpRequireConfirmation = (args) => {
+  const names = args['resource_names'];
+  return Array.isArray(names)
+    ? names.includes('payroll')
+    : args['action'] === 'delete';
+};
+```
 
 ### Exposing an ADK tool schema from an MCP server
 

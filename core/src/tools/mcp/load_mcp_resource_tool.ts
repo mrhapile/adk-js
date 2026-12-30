@@ -10,6 +10,7 @@ import type {
   TextResourceContents,
 } from '@modelcontextprotocol/sdk/types.js';
 
+import type {Context} from '../../agents/context.js';
 import {appendInstructions, LlmRequest} from '../../models/llm_request.js';
 import {logger} from '../../utils/logger.js';
 import {
@@ -17,6 +18,7 @@ import {
   RunAsyncToolRequest,
   ToolProcessLlmRequest,
 } from '../base_tool.js';
+import {evaluateToolConfirmation} from '../tool_confirmation.js';
 
 import {McpToolset} from './mcp_toolset.js';
 
@@ -28,6 +30,9 @@ import {McpToolset} from './mcp_toolset.js';
  * turn {@link processLlmRequest} reads those resources over the MCP session and
  * appends their contents (text and base64-encoded binary) to the request
  * context.
+ *
+ * The toolset's `requireConfirmation` setting also gates this tool. A call that
+ * is waiting for approval, or was rejected, loads no resource contents.
  */
 export class LoadMcpResourceTool extends BaseTool {
   private readonly mcpToolset: McpToolset;
@@ -59,7 +64,40 @@ export class LoadMcpResourceTool extends BaseTool {
     };
   }
 
-  override async runAsync({args}: RunAsyncToolRequest): Promise<unknown> {
+  /**
+   * Whether this call is gated on human approval, as decided by the toolset's
+   * `requireConfirmation` flag or predicate.
+   *
+   * @param args The arguments the tool would run with.
+   * @param toolContext The context of the call, when there is one.
+   * @return Whether the call requires confirmation.
+   */
+  override async checkRequireConfirmation(
+    args: Record<string, unknown>,
+    toolContext?: Context,
+  ): Promise<boolean> {
+    const {requireConfirmation} = this.mcpToolset;
+    return typeof requireConfirmation === 'function'
+      ? requireConfirmation(args, toolContext)
+      : requireConfirmation;
+  }
+
+  override async runAsync({
+    args,
+    toolContext,
+  }: RunAsyncToolRequest): Promise<unknown> {
+    if (await this.checkRequireConfirmation(args, toolContext)) {
+      const pending = evaluateToolConfirmation({
+        toolName: this.name,
+        toolContext,
+      });
+      if (pending !== undefined) {
+        // Without `resource_names` in the response, `processLlmRequest` has
+        // nothing to load.
+        return pending;
+      }
+    }
+
     const resourceNames = (args['resource_names'] as string[]) || [];
     return {
       resource_names: resourceNames,
