@@ -75,7 +75,7 @@ Register the plugin before plugins that answer or re-raise tool callbacks, such 
 | `storage`     | `Storage`                       | Built from ADC   | Cloud Storage client for offloaded content.                                                                                                                             |
 | `writeClient` | `managedwriter.WriterClient`    | Built from ADC   | Storage Write API client. The plugin never closes a supplied client, so connections it abandoned with an unacknowledged request stay in that client until you close it. |
 
-`config` mirrors adk-python's `BigQueryLoggerConfig` field for field, in camelCase (`batch_flush_interval` becomes `batchFlushInterval`), except `credentials_identifier`, which has no adk-js equivalent. Durations are in seconds. Commonly used fields:
+`config` mirrors adk-python's `BigQueryLoggerConfig` field for field, in camelCase (`batch_flush_interval` becomes `batchFlushInterval`), except `credentials_identifier`, which has no adk-js equivalent, and `gcsUploadTimeoutMs`, which only adk-js has. Durations are in seconds unless the name ends in `Ms`. Commonly used fields:
 
 | Field                 | Default                              | Description                                                                                   |
 | :-------------------- | :----------------------------------- | :-------------------------------------------------------------------------------------------- |
@@ -91,6 +91,7 @@ Register the plugin before plugins that answer or re-raise tool callbacks, such 
 | `flushOnRunEnd`       | `true`                               | Wait, up to `shutdownTimeout`, for a run's rows when the run ends.                            |
 | `maxContentLength`    | `512000`                             | Code points of text kept per field before it is truncated or offloaded. `-1` keeps all of it. |
 | `gcsBucketName`       | `null`                               | Bucket for large text and binary content parts.                                               |
+| `gcsUploadTimeoutMs`  | `10000`                              | Milliseconds an upload may take. Past it, text stays inline and binary is `[UPLOAD FAILED]`.  |
 | `clusteringFields`    | `['event_type', 'agent', 'user_id']` | Clustering of a newly created table.                                                          |
 | `autoSchemaUpgrade`   | `true`                               | Add missing columns to an existing table.                                                     |
 | `createViews`         | `true`                               | Create one view per event type, named with `viewPrefix` (`'v'`).                              |
@@ -114,6 +115,7 @@ Register the plugin before plugins that answer or re-raise tool callbacks, such 
 | Background loop thread, fork handling, `atexit` drain, `credentials_identifier` | Not ported                                                  | Node.js runs one event loop per process. Call `shutdown()` before exit.                                                  |
 | `TOOLBOX` tool origin                                                           | Toolbox tools are reported as `LOCAL`                       | Core cannot yet tell which tools a `ToolboxToolset` loaded ([#1250](https://github.com/google/adk-js/pull/1250)).        |
 | An unacknowledged append on the default stream counts as written                | Retried, then counted as `retry_exhausted`                  | Rows carry `event_id`, so a retry can be deduplicated.                                                                   |
+| GCS object folders are named by local date                                      | Named by UTC date                                           | Matches the UTC `timestamp` column.                                                                                      |
 | `ValueError` on invalid config                                                  | `RangeError`                                                |                                                                                                                          |
 
 ## Related guides

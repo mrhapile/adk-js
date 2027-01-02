@@ -39,7 +39,8 @@ export type ContentFormatter = (content: unknown, eventType: string) => unknown;
 /**
  * Port of adk-python `BigQueryLoggerConfig`; see its docstring for the full
  * semantics of each field. Durations are in seconds to keep values
- * interchangeable with Python deployments.
+ * interchangeable with Python deployments, except `gcsUploadTimeoutMs`, which
+ * Python does not have.
  */
 export interface BigQueryLoggerConfig {
   enabled: boolean;
@@ -57,6 +58,13 @@ export interface BigQueryLoggerConfig {
   queueMaxSize: number;
   contentFormatter: ContentFormatter | null;
   gcsBucketName: string | null;
+  /**
+   * Milliseconds one GCS upload may take, its wait for a free upload slot
+   * included. Callbacks await uploads, so this bounds how long a stalled bucket
+   * can hold up the agent. Past it, text is kept inline, up to
+   * `maxContentLength`, and a binary part is recorded as `[UPLOAD FAILED]`.
+   */
+  gcsUploadTimeoutMs: number;
   /** `location.connection_id`, the authorizer for ObjectRef columns. */
   connectionId: string | null;
   logSessionMetadata: boolean;
@@ -86,6 +94,11 @@ export interface BigQueryLoggerConfig {
   maxObservationSummariesPerSegment: number;
 }
 
+export const DEFAULT_GCS_UPLOAD_TIMEOUT_MS = 10_000;
+
+/** Longest delay `setTimeout` accepts; a longer one fires at once. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
 export const DEFAULT_LOGGER_CONFIG: BigQueryLoggerConfig = {
   enabled: true,
   eventAllowlist: null,
@@ -101,6 +114,7 @@ export const DEFAULT_LOGGER_CONFIG: BigQueryLoggerConfig = {
   queueMaxSize: 10_000,
   contentFormatter: null,
   gcsBucketName: null,
+  gcsUploadTimeoutMs: DEFAULT_GCS_UPLOAD_TIMEOUT_MS,
   connectionId: null,
   logSessionMetadata: true,
   customTags: {},
@@ -230,6 +244,16 @@ export function validateRuntimeConfig(config: BigQueryLoggerConfig): void {
     minimumExclusive: 0,
   });
   requireCount({name: 'queueMaxSize', value: config.queueMaxSize, minimum: 1});
+  requireCount({
+    name: 'gcsUploadTimeoutMs',
+    value: config.gcsUploadTimeoutMs,
+    minimum: 1,
+  });
+  if (config.gcsUploadTimeoutMs > MAX_TIMER_DELAY_MS) {
+    throw new RangeError(
+      `gcsUploadTimeoutMs must be <= ${MAX_TIMER_DELAY_MS}, got ${config.gcsUploadTimeoutMs}.`,
+    );
+  }
   if (!Number.isInteger(config.maxContentLength)) {
     throw new RangeError(
       `maxContentLength must be an int, got ${String(config.maxContentLength)}.`,

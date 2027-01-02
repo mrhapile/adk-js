@@ -45,6 +45,21 @@ describe('validateRuntimeConfig', () => {
     ],
     ['zero queue size', {queueMaxSize: 0}, 'queueMaxSize must be >= 1'],
     [
+      'zero upload timeout',
+      {gcsUploadTimeoutMs: 0},
+      'gcsUploadTimeoutMs must be >= 1',
+    ],
+    [
+      'fractional upload timeout',
+      {gcsUploadTimeoutMs: 1.5},
+      'gcsUploadTimeoutMs must be an int',
+    ],
+    [
+      'upload timeout past the timer limit',
+      {gcsUploadTimeoutMs: 2 ** 31},
+      'gcsUploadTimeoutMs must be <= 2147483647',
+    ],
+    [
       'fractional content length',
       {maxContentLength: 2.5},
       'maxContentLength must be an int',

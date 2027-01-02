@@ -6,6 +6,7 @@
 
 import {type BigQuery} from '@google-cloud/bigquery';
 import {type managedwriter} from '@google-cloud/bigquery-storage';
+import {type Storage} from '@google-cloud/storage';
 import {
   BaseAgent,
   BaseLlm,
@@ -205,9 +206,11 @@ function makePlugin(
   {
     createTable,
     writeClient = {} as managedwriter.WriterClient,
+    storage,
   }: {
     createTable?: () => Promise<unknown[]>;
     writeClient?: managedwriter.WriterClient;
+    storage?: Storage;
   } = {},
 ) {
   const fake = fakeBigQuery(createTable);
@@ -216,6 +219,7 @@ function makePlugin(
     datasetId: 'test_dataset',
     bigQuery: fake.bigQuery,
     writeClient,
+    storage,
     config: {createViews: false, ...config},
   });
   return {plugin, ...fake};
@@ -311,6 +315,27 @@ function nodeEvent(
 }
 
 describe('BigQueryAgentAnalyticsPlugin', () => {
+  it('finishes a run and keeps its text when uploads stall', async () => {
+    const save = vi.fn(() => new Promise<void>(() => undefined));
+    const bucket = (name: string) => ({
+      name,
+      file: () => ({interceptors: [], save}),
+    });
+    const {plugin} = makePlugin(
+      {gcsBucketName: 'bucket', gcsUploadTimeoutMs: 20},
+      {storage: {bucket} as unknown as Storage},
+    );
+    const prompt = 'x'.repeat(40_000);
+
+    await run({plugin, responses: [textResponse('Done.')], prompt});
+    await plugin.shutdown();
+
+    expect(save).toHaveBeenCalled();
+    const [row] = rowsOf('USER_MESSAGE_RECEIVED');
+    expect(json(row, 'content')).toEqual({text_summary: prompt});
+    expect(row?.['is_truncated']).toBe(false);
+  });
+
   it('logs a run with a successful tool call', async () => {
     const {plugin, createTable} = makePlugin();
     await run({

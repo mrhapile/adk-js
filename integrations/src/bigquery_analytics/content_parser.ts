@@ -7,6 +7,7 @@
 import {type LlmRequest, logger} from '@google/adk';
 import {type Content, type Part} from '@google/genai';
 import {randomUUID} from 'node:crypto';
+import {DEFAULT_GCS_UPLOAD_TIMEOUT_MS} from './config.js';
 import {FORMATTER_FAILED_SENTINEL} from './formatter_outcome.js';
 import {type GcsOffloader} from './gcs_offloader.js';
 import {pythonJsonDumps, pythonJsonLoads} from './python_json.js';
@@ -234,11 +235,12 @@ function guessExtension(mimeType: string): string {
   return MIME_EXTENSIONS.get(mimeType.toLowerCase()) ?? '.bin';
 }
 
-function localDate(): string {
-  const now = new Date();
-  return [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-    .map((value, index) => String(value).padStart(index === 0 ? 4 : 2, '0'))
-    .join('-');
+/**
+ * The UTC date, as `YYYY-MM-DD`, so an object's folder matches the UTC
+ * `timestamp` its row is partitioned by. adk-python uses the local date.
+ */
+function utcDate(): string {
+  return new Date().toISOString().slice(0, 10);
 }
 
 function rawPartsOf(content: unknown): Array<unknown> {
@@ -317,6 +319,7 @@ export class HybridContentParser {
   private readonly offloader: GcsOffloader | null;
   private readonly maxLength: number;
   private readonly connectionId: string | null;
+  private readonly uploadTimeoutMs: number;
   private readonly uploads = new Slots(MAX_CONCURRENT_UPLOADS);
 
   constructor({
@@ -325,18 +328,21 @@ export class HybridContentParser {
     spanId,
     maxLength = 20_000,
     connectionId = null,
+    uploadTimeoutMs = DEFAULT_GCS_UPLOAD_TIMEOUT_MS,
   }: {
     offloader: GcsOffloader | null;
     traceId: string;
     spanId: string;
     maxLength?: number;
     connectionId?: string | null;
+    uploadTimeoutMs?: number;
   }) {
     this.offloader = offloader;
     this.traceId = traceId;
     this.spanId = spanId;
     this.maxLength = maxLength;
     this.connectionId = connectionId;
+    this.uploadTimeoutMs = uploadTimeoutMs;
   }
 
   /**
@@ -602,10 +608,11 @@ export class HybridContentParser {
     if (this.offloader === null) {
       throw new Error('no offloader');
     }
-    const offloader = this.offloader;
-    const uri = await this.uploads.run(() =>
-      offloader.uploadContent({data, contentType, path}),
-    );
+    const uri = await this.uploadInTime(this.offloader, {
+      data,
+      contentType,
+      path,
+    });
     return {
       uri,
       objectRef: {
@@ -615,6 +622,45 @@ export class HybridContentParser {
         details: {gcs_metadata: {content_type: contentType}},
       },
     };
+  }
+
+  /**
+   * Uploads within `uploadTimeoutMs`, counted from before the wait for a slot
+   * so that uploads queued behind a stalled bucket fail with it instead of
+   * each waiting its own turn. An upload that times out gives its slot back,
+   * and one still waiting for a slot never starts.
+   */
+  private async uploadInTime(
+    offloader: GcsOffloader,
+    upload: {data: Buffer | string; contentType: string; path: string},
+  ): Promise<string> {
+    const timeoutMs = this.uploadTimeoutMs;
+    const expiresAt = performance.now() + timeoutMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`upload did not finish within ${timeoutMs}ms`)),
+        timeoutMs,
+      );
+    });
+    try {
+      return await Promise.race([
+        deadline,
+        this.uploads.run(() => {
+          // Read from the clock: uploads that expire together free their slots
+          // before the timers of the ones behind them have fired.
+          const remainingMs = Math.floor(expiresAt - performance.now());
+          return remainingMs < 1
+            ? deadline
+            : Promise.race([
+                deadline,
+                offloader.uploadContent({...upload, timeoutMs: remainingMs}),
+              ]);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -650,7 +696,7 @@ export class HybridContentParser {
     index: number,
     extension: string,
   ): string {
-    return `${localDate()}/${pathSegment(traceId)}/${pathSegment(spanId)}_${parseUid}_c${contentOrdinal}_p${index}${extension}`;
+    return `${utcDate()}/${pathSegment(traceId)}/${pathSegment(spanId)}_${parseUid}_c${contentOrdinal}_p${index}${extension}`;
   }
 
   private async parsePart(

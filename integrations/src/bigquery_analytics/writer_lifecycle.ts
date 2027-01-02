@@ -201,6 +201,7 @@ export class WriterLifecycle {
         spanId: '',
         maxLength: config.maxContentLength,
         connectionId: config.connectionId,
+        uploadTimeoutMs: config.gcsUploadTimeoutMs,
       });
     }
 
